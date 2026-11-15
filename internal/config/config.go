@@ -426,6 +426,19 @@ type VectorEmbedConfig struct {
 	BackstopInterval string `toml:"backstop_interval" json:"backstop_interval"`
 }
 
+// DefaultWatchSyncMinInterval is the default minimum time between the starts
+// of two watcher-driven syncs.
+const DefaultWatchSyncMinInterval = 5 * time.Second
+
+// EffectiveWatchSyncMinInterval returns the configured watcher sync floor, or
+// DefaultWatchSyncMinInterval when the value is unset or zero.
+func (c Config) EffectiveWatchSyncMinInterval() time.Duration {
+	if c.WatchSyncMinInterval <= 0 {
+		return DefaultWatchSyncMinInterval
+	}
+	return c.WatchSyncMinInterval
+}
+
 // DefaultRecallMaxRevisionLag is the default [vector]
 // recall_max_revision_lag: room for about 50 minutes of steady extraction
 // between Recall index builds.
@@ -974,6 +987,13 @@ type Config struct {
 
 	DaemonIdleTimeout time.Duration `json:"daemon_idle_timeout,omitzero" toml:"daemon_idle_timeout"`
 
+	// WatchSyncMinInterval is the minimum time between the starts of two
+	// watcher-driven syncs. Changes that arrive sooner wait and join the
+	// next sync. Raise it to trade dashboard freshness for fewer, larger
+	// archive writes while agents are active. Zero or unset uses
+	// DefaultWatchSyncMinInterval; negative values are rejected.
+	WatchSyncMinInterval time.Duration `json:"watch_sync_min_interval,omitzero" toml:"watch_sync_min_interval"`
+
 	CustomModelPricing map[string]CustomModelRate `json:"custom_model_pricing,omitempty" toml:"custom_model_pricing"`
 
 	// RemoteHosts is the config-file list of remote targets that
@@ -1252,6 +1272,7 @@ func Default() (Config, error) {
 		ResultContentBlockedCategories: []string{"Read", "Glob"},
 		EventsCoalesceInterval:         10 * time.Second,
 		DaemonIdleTimeout:              20 * time.Minute,
+		WatchSyncMinInterval:           DefaultWatchSyncMinInterval,
 		Agent:                          map[string]AgentConfig{},
 		Vector: VectorConfig{
 			RecallMaxRevisionLag: DefaultRecallMaxRevisionLag,
@@ -1665,6 +1686,7 @@ func (c *Config) applyConfigTOML(data string) error {
 		Agent                          map[string]AgentConfig `toml:"agent"`
 		EventsCoalesceInterval         time.Duration          `toml:"events_coalesce_interval"`
 		DaemonIdleTimeout              time.Duration          `toml:"daemon_idle_timeout"`
+		WatchSyncMinInterval           time.Duration          `toml:"watch_sync_min_interval"`
 		RemoteHosts                    []RemoteHost           `toml:"remote_hosts"`
 		SessionSources                 []sessionSourceConfig  `toml:"session_sources"`
 	}
@@ -1947,6 +1969,9 @@ func (c *Config) applyConfigTOML(data string) error {
 	}
 	if meta.IsDefined("daemon_idle_timeout") {
 		c.DaemonIdleTimeout = file.DaemonIdleTimeout
+	}
+	if meta.IsDefined("watch_sync_min_interval") {
+		c.WatchSyncMinInterval = file.WatchSyncMinInterval
 	}
 	if file.Automated.Prefixes != nil {
 		c.Automated.Prefixes = file.Automated.Prefixes
@@ -2513,6 +2538,11 @@ func finalize(cfg *Config) error {
 	}
 	if cfg.DaemonIdleTimeout < 0 {
 		return fmt.Errorf("invalid daemon_idle_timeout: %s", cfg.DaemonIdleTimeout)
+	}
+	if cfg.WatchSyncMinInterval < 0 {
+		return fmt.Errorf(
+			"invalid watch_sync_min_interval: %s", cfg.WatchSyncMinInterval,
+		)
 	}
 	if err := cfg.Vector.Validate(); err != nil {
 		return err

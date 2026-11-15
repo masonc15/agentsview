@@ -1875,6 +1875,35 @@ func TestLoadFile_DaemonIdleTimeout(t *testing.T) {
 	}
 }
 
+func TestLoadFile_WatchSyncMinInterval(t *testing.T) {
+	tests := []struct {
+		name string
+		data map[string]any
+		want time.Duration
+	}{
+		{name: "absent uses default", data: map[string]any{}, want: DefaultWatchSyncMinInterval},
+		{name: "configured", data: map[string]any{"watch_sync_min_interval": "30s"}, want: 30 * time.Second},
+		{name: "explicit zero uses default", data: map[string]any{"watch_sync_min_interval": "0s"}, want: DefaultWatchSyncMinInterval},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadMinimalWithConfig(t, tt.data)
+			assert.Equal(t, tt.want, cfg.EffectiveWatchSyncMinInterval())
+		})
+	}
+}
+
+func TestLoadFile_WatchSyncMinIntervalRejectsNegative(t *testing.T) {
+	err := loadMinimalErrWithConfig(t, map[string]any{
+		"watch_sync_min_interval": "-1s",
+	})
+	requireErrorContains(t, err, "invalid watch_sync_min_interval")
+}
+
+func TestEffectiveWatchSyncMinInterval_ZeroValueConfig(t *testing.T) {
+	assert.Equal(t, DefaultWatchSyncMinInterval, Config{}.EffectiveWatchSyncMinInterval())
+}
+
 func TestLoadFile_PGConfig(t *testing.T) {
 	tests := []struct {
 		name   string

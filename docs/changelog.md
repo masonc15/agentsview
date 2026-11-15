@@ -74,6 +74,10 @@ The latest release is
   rates. Hosted deployments must grant the runtime role `UPDATE` on three new
   `tool_calls` columns before upgrading, or hosted startup fails; see
   [Hosted Raw Sync](/docs/hosted-raw-sync/#http-control-plane).
+- Set `watch_sync_min_interval` in `config.toml` to sync less often while
+  agents are busy. Each sync then writes more messages at once, which cuts the
+  daemon's background CPU and disk work, and the dashboard and search lag live
+  sessions by up to that long. The default stays five seconds.
 
 **Bug fixes**
 
