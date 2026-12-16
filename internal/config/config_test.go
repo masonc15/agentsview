@@ -1904,6 +1904,56 @@ func TestEffectiveWatchSyncMinInterval_ZeroValueConfig(t *testing.T) {
 	assert.Equal(t, DefaultWatchSyncMinInterval, Config{}.EffectiveWatchSyncMinInterval())
 }
 
+func TestLoadFile_LargeFileFullParseCooldown(t *testing.T) {
+	tests := []struct {
+		name string
+		data map[string]any
+		want time.Duration
+	}{
+		{name: "absent uses default", data: map[string]any{}, want: DefaultLargeFileFullParseCooldown},
+		{name: "configured", data: map[string]any{"large_file_full_parse_cooldown": "5m"}, want: 5 * time.Minute},
+		{name: "explicit zero disables", data: map[string]any{"large_file_full_parse_cooldown": "0s"}, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadMinimalWithConfig(t, tt.data)
+			assert.Equal(t, tt.want, cfg.LargeFileFullParseCooldown)
+		})
+	}
+}
+
+func TestLoadFile_LargeFileFullParseCooldownRejectsNegative(t *testing.T) {
+	err := loadMinimalErrWithConfig(t, map[string]any{
+		"large_file_full_parse_cooldown": "-1s",
+	})
+	requireErrorContains(t, err, "invalid large_file_full_parse_cooldown")
+}
+
+func TestLoadFile_SyncWorkers(t *testing.T) {
+	tests := []struct {
+		name string
+		data map[string]any
+		want int
+	}{
+		{name: "absent uses zero", data: map[string]any{}, want: 0},
+		{name: "configured", data: map[string]any{"sync_workers": 2}, want: 2},
+		{name: "explicit zero", data: map[string]any{"sync_workers": 0}, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadMinimalWithConfig(t, tt.data)
+			assert.Equal(t, tt.want, cfg.SyncWorkers)
+		})
+	}
+}
+
+func TestLoadFile_SyncWorkersRejectsNegative(t *testing.T) {
+	err := loadMinimalErrWithConfig(t, map[string]any{
+		"sync_workers": -1,
+	})
+	requireErrorContains(t, err, "invalid sync_workers")
+}
+
 func TestLoadFile_PGConfig(t *testing.T) {
 	tests := []struct {
 		name   string

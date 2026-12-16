@@ -348,16 +348,18 @@ func runServe(ctx context.Context, cfg config.Config, opts serveOptions, restart
 	if !cfg.NoSync {
 		var onStartupReconciled func(sync.SyncStats, error)
 		engine = sync.NewEngine(ctx, database, sync.EngineConfig{
-			AgentDirs:               cfg.AgentDirs,
-			SourceMachines:          cfg.SourceMachines,
-			ProviderMetadata:        cfg.ProviderMetadata,
-			DisabledAgents:          cfg.DisabledAgents,
-			IncludeCwdPrefixes:      cfg.SyncIncludeCwdPrefixes,
-			ScanProtectedPaths:      cfg.ScanProtectedPaths,
-			Machine:                 cfg.InstallationID,
-			BlockedResultCategories: cfg.ResultContentBlockedCategories,
-			ArchiveContent:          cfg.ArchiveContent,
-			Emitter:                 emitter,
+			AgentDirs:                  cfg.AgentDirs,
+			SourceMachines:             cfg.SourceMachines,
+			ProviderMetadata:           cfg.ProviderMetadata,
+			DisabledAgents:             cfg.DisabledAgents,
+			IncludeCwdPrefixes:         cfg.SyncIncludeCwdPrefixes,
+			ScanProtectedPaths:         cfg.ScanProtectedPaths,
+			Machine:                    cfg.InstallationID,
+			BlockedResultCategories:    cfg.ResultContentBlockedCategories,
+			ArchiveContent:             cfg.ArchiveContent,
+			MaxWorkers:                 cfg.SyncWorkers,
+			LargeFileFullParseCooldown: cfg.LargeFileFullParseCooldown,
+			Emitter:                    emitter,
 			DeferStartupMaintenance: deferStartupMaintenance(
 				opts.SkipInitialSync || startupRebuild, workerSyncDone,
 			),

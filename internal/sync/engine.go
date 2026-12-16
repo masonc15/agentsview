@@ -549,6 +549,16 @@ type EngineConfig struct {
 	// stalled. Zero uses the production default. Tests and embedders may use a
 	// shorter interval without changing the daemon-wide policy.
 	ProgressStallAfter time.Duration
+	// MaxWorkers caps the concurrent parse worker pool when positive. Zero
+	// uses the engine's CPU-scaled default.
+	MaxWorkers int
+	// LargeFileFullParseCooldown is the minimum time between background
+	// changed-path full parses of the same large session file. Zero disables
+	// the cooldown.
+	LargeFileFullParseCooldown time.Duration
+	// LargeFileFullParseMinBytes overrides the file-size threshold for
+	// LargeFileFullParseCooldown. Zero uses config.DefaultLargeFileFullParseMinBytes.
+	LargeFileFullParseMinBytes int64
 	// ProviderFactories and ProviderMigrationModes select which concrete
 	// providers own discovery and parsing for their agents. Nil uses the
 	// parser package registry/manifest.
@@ -694,7 +704,13 @@ type Engine struct {
 	) ([]db.SessionSourceAttribution, error)
 	// workerCountOverride is a test seam for exercising the production worker
 	// floor and cap independently of the host CPU count.
-	workerCountOverride int
+	workerCountOverride        int
+	maxWorkers                 int
+	largeFileFullParseCooldown time.Duration
+	largeFileFullParseMinBytes int64
+	largeFileFullParseMu       gosync.Mutex
+	largeFileFullParseAt       map[string]time.Time
+	nowFunc                    func() time.Time
 	// parseAdmissionObserver is a cardinality-test seam; result admission
 	// reports results seen and still held for the current source.
 	parseAdmissionObserver func(yielded, retained int)
@@ -985,6 +1001,10 @@ func NewEngine(ctx context.Context,
 	if progressStallAfter <= 0 {
 		progressStallAfter = defaultProgressStallAfter
 	}
+	largeFileMinBytes := cfg.LargeFileFullParseMinBytes
+	if largeFileMinBytes <= 0 {
+		largeFileMinBytes = config.DefaultLargeFileFullParseMinBytes
+	}
 	toolResultImages := database.ToolResultImages()
 	if cfg.AssetsDir != "" {
 		database.SetAssetsDir(cfg.AssetsDir)
@@ -1033,8 +1053,13 @@ func NewEngine(ctx context.Context,
 		startupMaintenanceReady: make(chan struct{}),
 		startupReconciledReady:  make(chan struct{}),
 		startupAttemptReady:     make(chan struct{}),
-		onStartupReconciled:     cfg.OnStartupReconciled,
-		progressStallAfter:      progressStallAfter,
+		onStartupReconciled:        cfg.OnStartupReconciled,
+		progressStallAfter:         progressStallAfter,
+		maxWorkers:                 cfg.MaxWorkers,
+		largeFileFullParseCooldown: cfg.LargeFileFullParseCooldown,
+		largeFileFullParseMinBytes: largeFileMinBytes,
+		largeFileFullParseAt:       make(map[string]time.Time),
+		nowFunc:                    time.Now,
 		reconciliationSpoolFactory: func(ctx context.Context, path string) (reconciliationSpoolStore, error) {
 			return newReconciliationSpool(ctx, path)
 		},
@@ -1844,6 +1869,11 @@ func (e *Engine) applyChangedPathSyncLocked(
 		SessionsTotal: len(prepared.files),
 	})
 	processingCtx := context.WithValue(ctx, deferGlobalLinkContextKey{}, true)
+	if !e.forceFullParse && !e.forceParse {
+		processingCtx = context.WithValue(
+			processingCtx, backgroundChangedPathSyncKey{}, true,
+		)
+	}
 	results := e.startWorkers(processingCtx, prepared.files)
 	affectedSessionIDs := make(changedSessionLinks)
 	stats := e.collectAndBatchWithOptions(
@@ -10186,12 +10216,83 @@ func (e *Engine) beginBulkRetentionPass() func() {
 	return func() { e.activeRetention.Store(nil) }
 }
 
+type backgroundChangedPathSyncKey struct{}
+
+func isBackgroundChangedPathSync(ctx context.Context) bool {
+	v, _ := ctx.Value(backgroundChangedPathSyncKey{}).(bool)
+	return v
+}
+
+func (e *Engine) nowTime() time.Time {
+	if e != nil && e.nowFunc != nil {
+		return e.nowFunc()
+	}
+	return time.Now()
+}
+
+func largeFileFullParseKey(agent parser.AgentType, path string) string {
+	return string(agent) + "\x00" + filepath.Clean(path)
+}
+
+func (e *Engine) checkLargeFileFullParseCooldown(
+	ctx context.Context,
+	agent parser.AgentType,
+	path string,
+	sizeBytes int64,
+) (time.Duration, bool) {
+	if e == nil || e.largeFileFullParseCooldown <= 0 ||
+		sizeBytes < e.largeFileFullParseMinBytes ||
+		!isBackgroundChangedPathSync(ctx) {
+		return 0, false
+	}
+	key := largeFileFullParseKey(agent, path)
+	now := e.nowTime()
+	e.largeFileFullParseMu.Lock()
+	last, ok := e.largeFileFullParseAt[key]
+	e.largeFileFullParseMu.Unlock()
+	if !ok {
+		return 0, false
+	}
+	elapsed := now.Sub(last)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed < e.largeFileFullParseCooldown {
+		return e.largeFileFullParseCooldown - elapsed, true
+	}
+	return 0, false
+}
+
+func (e *Engine) recordLargeFileFullParse(
+	agent parser.AgentType,
+	path string,
+	sizeBytes int64,
+) {
+	if e == nil || e.largeFileFullParseCooldown <= 0 ||
+		sizeBytes < e.largeFileFullParseMinBytes {
+		return
+	}
+	key := largeFileFullParseKey(agent, path)
+	now := e.nowTime()
+	e.largeFileFullParseMu.Lock()
+	if e.largeFileFullParseAt == nil {
+		e.largeFileFullParseAt = make(map[string]time.Time)
+	}
+	e.largeFileFullParseAt[key] = now
+	e.largeFileFullParseMu.Unlock()
+}
+
 func (e *Engine) workerCount() int {
 	workers := runtime.NumCPU()
 	if e.workerCountOverride > 0 {
 		workers = e.workerCountOverride
 	}
-	return min(max(workers, 2), maxWorkers)
+	limit := maxWorkers
+	if e.maxWorkers > 0 && e.maxWorkers < limit {
+		limit = e.maxWorkers
+	}
+	floor := min(2, limit)
+	return min(max(workers, floor), limit)
 }
 
 // collectAndBatch drains the results channel, batches
@@ -12614,6 +12715,22 @@ func (e *Engine) processProviderFile(
 			return processResult{err: err}, true
 		}
 	}
+	fullParseBytes := max(sourceBytes, fingerprint.Size)
+	if !explicitForce && !e.forceFullParse && !file.ForceFullParse && !forceSourceCwdParse {
+		if remaining, deferred := e.checkLargeFileFullParseCooldown(
+			ctx, file.Agent, file.Path, fullParseBytes,
+		); deferred {
+			log.Printf(
+				"sync: deferring full parse of large %s file %s (%d MiB; cooldown %s remaining)",
+				file.Agent, file.Path, fullParseBytes/(1024*1024),
+				remaining.Round(time.Second),
+			)
+			return processResult{
+				skip:        true,
+				noCacheSkip: true,
+			}, true
+		}
+	}
 	lease, err := e.retentionBudget().acquire(
 		ctx, sourceBytes,
 	)
@@ -12744,6 +12861,7 @@ func (e *Engine) processProviderFile(
 			retentionLease: lease,
 		}, failureIdentity, failureIdentityOK), true
 	}
+	e.recordLargeFileFullParse(file.Agent, file.Path, fullParseBytes)
 	if codexFingerprintFromParse && fingerprint.Hash == "" {
 		// A completed parse captures the full source hash even when its pending
 		// calls cannot fit a persisted checkpoint.

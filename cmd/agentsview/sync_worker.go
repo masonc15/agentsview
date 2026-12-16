@@ -423,8 +423,10 @@ func workerEngineConfig(cfg config.Config) sync.EngineConfig {
 		ScanProtectedPaths:      cfg.ScanProtectedPaths,
 		Machine:                 cfg.InstallationID,
 		BlockedResultCategories: cfg.ResultContentBlockedCategories,
-		ToolResultImages:        cfg.ToolResultImages,
-		AssetsDir:               filepath.Join(cfg.DataDir, "assets"),
-		ArchiveContent:          cfg.ArchiveContent,
+		ToolResultImages:           cfg.ToolResultImages,
+		AssetsDir:                  filepath.Join(cfg.DataDir, "assets"),
+		ArchiveContent:             cfg.ArchiveContent,
+		MaxWorkers:                 cfg.SyncWorkers,
+		LargeFileFullParseCooldown: cfg.LargeFileFullParseCooldown,
 	}
 }

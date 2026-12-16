@@ -430,6 +430,14 @@ type VectorEmbedConfig struct {
 // of two watcher-driven syncs.
 const DefaultWatchSyncMinInterval = 5 * time.Second
 
+// DefaultLargeFileFullParseCooldown is the default minimum time between
+// background full parses of the same large session file (>= 50 MiB).
+const DefaultLargeFileFullParseCooldown = 10 * time.Minute
+
+// DefaultLargeFileFullParseMinBytes is the file-size threshold above which
+// background full parses are subject to LargeFileFullParseCooldown.
+const DefaultLargeFileFullParseMinBytes int64 = 50 << 20
+
 // EffectiveWatchSyncMinInterval returns the configured watcher sync floor, or
 // DefaultWatchSyncMinInterval when the value is unset or zero.
 func (c Config) EffectiveWatchSyncMinInterval() time.Duration {
@@ -994,6 +1002,17 @@ type Config struct {
 	// DefaultWatchSyncMinInterval; negative values are rejected.
 	WatchSyncMinInterval time.Duration `json:"watch_sync_min_interval,omitzero" toml:"watch_sync_min_interval"`
 
+	// LargeFileFullParseCooldown is the minimum time between background
+	// full parses of the same large session file (>= 50 MiB). Normal
+	// incremental appends are unaffected. Explicit "0s" disables the
+	// cooldown; negative values are rejected.
+	LargeFileFullParseCooldown time.Duration `json:"large_file_full_parse_cooldown,omitzero" toml:"large_file_full_parse_cooldown"`
+
+	// SyncWorkers caps the concurrent parse worker pool used by the sync
+	// engine. Zero leaves the engine at its CPU-scaled default; negative
+	// values are rejected.
+	SyncWorkers int `json:"sync_workers,omitzero" toml:"sync_workers"`
+
 	CustomModelPricing map[string]CustomModelRate `json:"custom_model_pricing,omitempty" toml:"custom_model_pricing"`
 
 	// RemoteHosts is the config-file list of remote targets that
@@ -1273,6 +1292,7 @@ func Default() (Config, error) {
 		EventsCoalesceInterval:         10 * time.Second,
 		DaemonIdleTimeout:              20 * time.Minute,
 		WatchSyncMinInterval:           DefaultWatchSyncMinInterval,
+		LargeFileFullParseCooldown:     DefaultLargeFileFullParseCooldown,
 		Agent:                          map[string]AgentConfig{},
 		Vector: VectorConfig{
 			RecallMaxRevisionLag: DefaultRecallMaxRevisionLag,
@@ -1687,6 +1707,8 @@ func (c *Config) applyConfigTOML(data string) error {
 		EventsCoalesceInterval         time.Duration          `toml:"events_coalesce_interval"`
 		DaemonIdleTimeout              time.Duration          `toml:"daemon_idle_timeout"`
 		WatchSyncMinInterval           time.Duration          `toml:"watch_sync_min_interval"`
+		LargeFileFullParseCooldown     time.Duration          `toml:"large_file_full_parse_cooldown"`
+		SyncWorkers                    int                    `toml:"sync_workers"`
 		RemoteHosts                    []RemoteHost           `toml:"remote_hosts"`
 		SessionSources                 []sessionSourceConfig  `toml:"session_sources"`
 	}
@@ -1972,6 +1994,12 @@ func (c *Config) applyConfigTOML(data string) error {
 	}
 	if meta.IsDefined("watch_sync_min_interval") {
 		c.WatchSyncMinInterval = file.WatchSyncMinInterval
+	}
+	if meta.IsDefined("large_file_full_parse_cooldown") {
+		c.LargeFileFullParseCooldown = file.LargeFileFullParseCooldown
+	}
+	if meta.IsDefined("sync_workers") {
+		c.SyncWorkers = file.SyncWorkers
 	}
 	if file.Automated.Prefixes != nil {
 		c.Automated.Prefixes = file.Automated.Prefixes
@@ -2543,6 +2571,15 @@ func finalize(cfg *Config) error {
 		return fmt.Errorf(
 			"invalid watch_sync_min_interval: %s", cfg.WatchSyncMinInterval,
 		)
+	}
+	if cfg.LargeFileFullParseCooldown < 0 {
+		return fmt.Errorf(
+			"invalid large_file_full_parse_cooldown: %s",
+			cfg.LargeFileFullParseCooldown,
+		)
+	}
+	if cfg.SyncWorkers < 0 {
+		return fmt.Errorf("invalid sync_workers: %d", cfg.SyncWorkers)
 	}
 	if err := cfg.Vector.Validate(); err != nil {
 		return err
