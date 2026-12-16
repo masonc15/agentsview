@@ -112,5 +112,9 @@ func startLiveActivityPoller(
 			database, cfg.InstallationID, cfg.SourceMachines,
 		),
 	)
+	poller.SetPollInterval(max(
+		cfg.EffectiveWatchSyncMinInterval(),
+		agentsync.DefaultLiveActivityPollInterval,
+	))
 	return startLiveActivityRun(runCtx, cancel, poller)
 }

@@ -1250,3 +1250,17 @@ func appendFile(t *testing.T, path string, content string) {
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 }
+
+func TestLiveActivityPollerSetPollInterval(t *testing.T) {
+	poller := NewLiveActivityPoller(nil, nil, nil, nil)
+	assert.Equal(t, DefaultLiveActivityPollInterval, poller.PollInterval())
+
+	poller.SetPollInterval(3 * time.Minute)
+	assert.Equal(t, 3*time.Minute, poller.PollInterval())
+
+	poller.SetPollInterval(0)
+	assert.Equal(t, DefaultLiveActivityPollInterval, poller.PollInterval())
+
+	poller.SetPollInterval(-5 * time.Second)
+	assert.Equal(t, DefaultLiveActivityPollInterval, poller.PollInterval())
+}

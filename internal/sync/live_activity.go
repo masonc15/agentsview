@@ -16,7 +16,10 @@ import (
 )
 
 const (
-	liveActivityPollInterval   = 30 * time.Second
+	// DefaultLiveActivityPollInterval is the default polling cadence for
+	// live-activity hint and recent-session refresh checks.
+	DefaultLiveActivityPollInterval = 30 * time.Second
+	liveActivityPollInterval        = DefaultLiveActivityPollInterval
 	liveActivityHotTTL         = 24 * time.Hour
 	liveActivityRetryTTL       = 2 * time.Minute
 	liveActivityLogInterval    = 5 * time.Minute
@@ -112,6 +115,7 @@ type LiveActivityPoller struct {
 
 	nextHintSource int
 	cursorSequence uint64
+	pollInterval   time.Duration
 }
 
 func cloneActivityHintCursor(
@@ -222,6 +226,24 @@ func storedLiveActivitySource(
 // SetRecentLookup adds stored recent activity as a hint for producers without a hint log.
 func (p *LiveActivityPoller) SetRecentLookup(lookup LiveActivityRecentLookup) {
 	p.recent = lookup
+}
+
+// SetPollInterval overrides the polling cadence used by Run. Values <= 0
+// restore DefaultLiveActivityPollInterval.
+func (p *LiveActivityPoller) SetPollInterval(interval time.Duration) {
+	if interval <= 0 {
+		p.pollInterval = 0
+		return
+	}
+	p.pollInterval = interval
+}
+
+// PollInterval returns the effective polling cadence used by Run.
+func (p *LiveActivityPoller) PollInterval() time.Duration {
+	if p.pollInterval > 0 {
+		return p.pollInterval
+	}
+	return liveActivityPollInterval
 }
 
 func (p *LiveActivityPoller) addRecentSessions(
@@ -607,7 +629,7 @@ func (p *LiveActivityPoller) Run(ctx context.Context) {
 		return
 	}
 	_, _ = p.PollOnce(ctx, time.Now())
-	ticker := time.NewTicker(liveActivityPollInterval)
+	ticker := time.NewTicker(p.PollInterval())
 	defer ticker.Stop()
 	for {
 		select {
